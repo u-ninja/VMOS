@@ -169,21 +169,41 @@ Apps.docker = { name: 'Docker', icon: '🐳', open() {
 Apps.pm2 = { name: 'PM2', icon: '⚙️', open() {
   WM.open('PM2', '⚙️', w => {
     const body = h('div');
+    const btn = (t, f, c = '', title = '') => h('button', { class: c, title, onclick: f }, t);
+    const viewText = (title, text) => WM.open(title, '📜', lw => { lw.body.append(h('pre', { class: 'log' }, text || '(empty)')); lw.body.scrollTop = 1e9; }, { w: 700, h: 420 });
     const act = async (name, action) => { try { await api('/api/pm2/action', { json: { name, action } }); toast(action + ' ' + name); draw(); } catch (e) { toast(e.message, true); } };
-    const logs = async n => { try { const d = await api('/api/pm2/logs?tail=300&name=' + encodeURIComponent(n)); WM.open('Logs: ' + n, '📜', lw => { lw.body.append(h('pre', { class: 'log' }, d.logs || '(empty)')); lw.body.scrollTop = 1e9; }, { w: 700, h: 420 }); } catch (e) { toast(e.message, true); } };
-    const btn = (t, f, c = '') => h('button', { class: c, onclick: f }, t);
+    const logs = async n => { try { viewText('Logs: ' + n, (await api('/api/pm2/logs?tail=400&name=' + encodeURIComponent(n))).logs); } catch (e) { toast(e.message, true); } };
+    const describe = async n => { try { viewText('Describe: ' + n, (await api('/api/pm2/describe?name=' + encodeURIComponent(n))).describe); } catch (e) { toast(e.message, true); } };
+    const simple = async (url, msg) => { try { await api(url, { json: {} }); toast(msg); draw(); } catch (e) { toast(e.message, true); } };
+
+    const wizard = () => WM.open('New PM2 process', '🚀', nw => {
+      const f = (label, el, hint) => h('label', { style: 'display:grid;gap:4px' }, h('span', { class: 'dim' }, label), el, hint && h('span', { class: 'dim', style: 'font-size:11px' }, hint));
+      const script = h('input', { placeholder: 'npm   or   /srv/app/server.js   or   python3' }), args = h('input', { placeholder: 'start   or   -m http.server 9000' });
+      const name = h('input', { placeholder: 'optional, e.g. my-api' }), cwd = h('input', { placeholder: 'optional, e.g. /srv/app' });
+      const go = h('button', { class: 'primary' }, 'Start');
+      go.onclick = async () => {
+        go.disabled = true;
+        try { await api('/api/pm2/start', { json: { script: script.value.trim(), args: args.value.trim(), name: name.value.trim(), cwd: cwd.value.trim() } }); toast('Started'); WM.close(nw); draw(); }
+        catch (e) { toast(e.message, true); }
+        go.disabled = false;
+      };
+      nw.body.append(h('div', { class: 'pad', style: 'display:grid;gap:10px' }, f('Command or script', script, 'A program or file, no shell syntax (no pipes or &&).'), f('Arguments', args, 'Split on spaces.'), f('Name', name), f('Working directory', cwd), go));
+    }, { w: 460, h: 420 });
+
     const draw = async () => {
       try {
         const ps = await api('/api/pm2/list');
         body.replaceChildren(ps.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Status', 'CPU', 'Memory', 'Restarts', 'Uptime', ''].map(x => h('th', {}, x)))), h('tbody', {}, ...ps.map(p => {
           const on = p.status === 'online';
-          return h('tr', {}, h('td', {}, p.name), h('td', {}, h('span', { class: 'dot ' + (on ? 'ok' : 'bad') }), p.status), h('td', {}, p.cpu + '%'), h('td', {}, fmtBytes(p.mem)), h('td', {}, p.restarts), h('td', { class: 'dim' }, on && p.uptime ? fmtDur((Date.now() - p.uptime) / 1000) : '-'),
-            h('td', {}, ...(on ? [btn('■', () => act(p.name, 'stop'))] : [btn('▶', () => act(p.name, 'start'))]), btn('↻', () => act(p.name, 'restart')), btn('📜', () => logs(p.name)), btn('🗑', () => confirm('Delete ' + p.name + ' from PM2?') && act(p.name, 'delete'), 'danger')));
-        }))) : h('div', { class: 'pad dim' }, 'No PM2 processes.'));
+          return h('tr', {}, h('td', {}, p.name), h('td', {}, h('span', { class: 'dot ' + (on ? 'ok' : p.status === 'errored' ? 'bad' : 'warn') }), p.status), h('td', {}, p.cpu + '%'), h('td', {}, fmtBytes(p.mem)), h('td', {}, p.restarts), h('td', { class: 'dim' }, on && p.uptime ? fmtDur((Date.now() - p.uptime) / 1000) : '-'),
+            h('td', {}, ...(on ? [btn('■', () => act(p.name, 'stop'), '', 'Stop')] : [btn('▶', () => act(p.name, 'start'), '', 'Start')]), btn('↻', () => act(p.name, 'restart'), '', 'Restart'),
+              btn('📜', () => logs(p.name), '', 'Logs'), btn('🔍', () => describe(p.name), '', 'Describe'), btn('🗑', () => confirm('Delete ' + p.name + ' from PM2?') && act(p.name, 'delete'), 'danger', 'Delete')));
+        }))) : h('div', { class: 'pad dim' }, 'No PM2 processes yet. Use “New” to start one.'));
       } catch (e) { body.replaceChildren(h('div', { class: 'pad bad' }, e.message)); }
     };
-    w.body.append(h('div', { class: 'toolbar' }, btn('⟳', draw)), body); draw(); poll(w, draw, 5000);
-  }, { w: 800, h: 440 });
+    w.body.append(h('div', { class: 'toolbar' }, btn('➕ New', wizard), btn('💾 Save', () => simple('/api/pm2/save', 'Saved: processes will restore on reboot'), '', 'Persist the process list across reboots'), btn('🧹 Flush logs', () => simple('/api/pm2/flush', 'Logs flushed')), h('span', { style: 'flex:1' }), btn('⟳', draw)), body);
+    draw(); poll(w, draw, 5000);
+  }, { w: 860, h: 460 });
 } };
 
 // ---------- Settings ----------

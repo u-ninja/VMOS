@@ -16,11 +16,12 @@ import (
 )
 
 var (
-	idRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,255}$`)
-	portRe  = regexp.MustCompile(`^((\d{1,3}\.){3}\d{1,3}:)?\d{1,5}(:\d{1,5})?(/(tcp|udp))?$`)
-	envRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\n\r]*$`)
-	volRe   = regexp.MustCompile(`^[A-Za-z0-9_./~-][^:\n\r]*:/[^:\n\r]*(:(ro|rw))?$`)
+	idRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	imageRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,255}$`)
+	portRe   = regexp.MustCompile(`^((\d{1,3}\.){3}\d{1,3}:)?\d{1,5}(:\d{1,5})?(/(tcp|udp))?$`)
+	envRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\n\r]*$`)
+	scriptRe = regexp.MustCompile("^[A-Za-z0-9_./~][^\\s;&|<>$`\"'\\\\]{0,255}$")
+	volRe    = regexp.MustCompile(`^[A-Za-z0-9_./~-][^:\n\r]*:/[^:\n\r]*(:(ro|rw))?$`)
 )
 
 func jsonOut(w http.ResponseWriter, code int, v any) {
@@ -324,6 +325,70 @@ func Register(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 			return
 		}
 		jsonOut(w, 200, map[string]bool{"ok": true})
+	})
+	h("GET /api/pm2/describe", func(w http.ResponseWriter, r *http.Request) {
+		n := r.URL.Query().Get("name")
+		if !idRe.MatchString(n) {
+			jsonOut(w, 400, map[string]string{"error": "bad name"})
+			return
+		}
+		o, err := run(15*time.Second, "pm2", "describe", n, "--no-color")
+		if err != nil && o == "" {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]string{"describe": o})
+	})
+	h("POST /api/pm2/save", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := run(30*time.Second, "pm2", "save"); err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]bool{"ok": true})
+	})
+	h("POST /api/pm2/flush", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := run(30*time.Second, "pm2", "flush"); err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]bool{"ok": true})
+	})
+	// Start wizard: argv only, no shell. Args are split on whitespace.
+	h("POST /api/pm2/start", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Name, Script, Cwd, Args string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&q) != nil {
+			jsonOut(w, 400, map[string]string{"error": "bad request"})
+			return
+		}
+		bad := func(m string) { jsonOut(w, 400, map[string]string{"error": m}) }
+		if !scriptRe.MatchString(q.Script) {
+			bad("script must be a command or file path, e.g. npm or /srv/app/server.js")
+			return
+		}
+		args := []string{"start", q.Script}
+		if q.Name != "" {
+			if !idRe.MatchString(q.Name) {
+				bad("bad name")
+				return
+			}
+			args = append(args, "--name", q.Name)
+		}
+		if q.Cwd != "" {
+			if !strings.HasPrefix(q.Cwd, "/") || strings.ContainsAny(q.Cwd, "\n\r") {
+				bad("working directory must be an absolute path")
+				return
+			}
+			args = append(args, "--cwd", q.Cwd)
+		}
+		if f := strings.Fields(q.Args); len(f) > 0 {
+			args = append(append(args, "--"), f...)
+		}
+		o, err := run(60*time.Second, "pm2", args...)
+		if err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]string{"output": o})
 	})
 }
 
