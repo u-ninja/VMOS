@@ -100,29 +100,69 @@ Apps.monitor = { name: 'Monitor', icon: '📊', open() {
 // ---------- Docker ----------
 Apps.docker = { name: 'Docker', icon: '🐳', open() {
   WM.open('Docker', '🐳', w => {
-    let tab = 'containers';
+    let tab = 'containers', stats = {};
     const body = h('div'), tabs = h('div', { class: 'toolbar' });
-    const logs = async (id) => { try { const d = await api('/api/docker/logs?tail=300&id=' + encodeURIComponent(id)); WM.open('Logs: ' + id.slice(0, 20), '📜', lw => { lw.body.append(h('pre', { class: 'log' }, d.logs || '(empty)')); lw.body.scrollTop = 1e9; }, { w: 700, h: 420 }); } catch (e) { toast(e.message, true); } };
+    const btn = (t, f, c = '', title = '') => h('button', { class: c, title, onclick: f }, t);
+    const viewText = (title, text) => WM.open(title, '📜', lw => { lw.body.append(h('pre', { class: 'log' }, text || '(empty)')); lw.body.scrollTop = 1e9; }, { w: 700, h: 420 });
+    const logs = async id => { try { viewText('Logs: ' + id.slice(0, 14), (await api('/api/docker/logs?tail=400&id=' + encodeURIComponent(id))).logs); } catch (e) { toast(e.message, true); } };
+    const inspect = async id => { try { viewText('Inspect: ' + id.slice(0, 14), (await api('/api/docker/inspect?id=' + encodeURIComponent(id))).inspect); } catch (e) { toast(e.message, true); } };
     const act = async (id, action) => { try { await api('/api/docker/action', { json: { id, action } }); toast(action + ' ok'); draw(); } catch (e) { toast(e.message, true); } };
-    const btn = (t, f, c = '') => h('button', { class: c, onclick: f }, t);
+    const lines = v => v.split('\n').map(x => x.trim()).filter(Boolean);
+
+    const pull = () => WM.open('Pull image', '⬇️', pw => {
+      const img = h('input', { placeholder: 'nginx:latest', style: 'width:100%' }), out = h('pre', { class: 'log' }), go = h('button', { class: 'primary' }, 'Pull');
+      go.onclick = async () => { go.disabled = true; out.textContent = 'Pulling… (can take a minute)'; try { out.textContent = (await api('/api/docker/pull', { json: { image: img.value.trim() } })).output; draw(); } catch (e) { out.textContent = e.message; } go.disabled = false; };
+      pw.body.append(h('div', { class: 'pad', style: 'display:grid;gap:8px' }, img, go), out);
+    }, { w: 520, h: 360 });
+
+    const runWizard = (preset = '') => WM.open('Run container', '🚀', rw => {
+      const f = (label, el, hint) => h('label', { style: 'display:grid;gap:4px' }, h('span', { class: 'dim' }, label), el, hint && h('span', { class: 'dim', style: 'font-size:11px' }, hint));
+      const image = h('input', { value: preset, placeholder: 'nginx:latest' }), name = h('input', { placeholder: 'optional, e.g. web' });
+      const ports = h('textarea', { rows: 2, placeholder: '8080:80' }), env = h('textarea', { rows: 2, placeholder: 'KEY=value' }), vols = h('textarea', { rows: 2, placeholder: '/srv/data:/data' });
+      const restart = h('select', {}, ...['no', 'unless-stopped', 'always', 'on-failure'].map(x => h('option', { value: x }, x)));
+      const go = h('button', { class: 'primary' }, 'Run');
+      go.onclick = async () => {
+        go.disabled = true;
+        try { const d = await api('/api/docker/run', { json: { image: image.value.trim(), name: name.value.trim(), restart: restart.value, ports: lines(ports.value), env: lines(env.value), volumes: lines(vols.value) } }); toast('Started ' + d.id.slice(0, 12)); WM.close(rw); tab = 'containers'; draw(); }
+        catch (e) { toast(e.message, true); }
+        go.disabled = false;
+      };
+      rw.body.append(h('div', { class: 'pad', style: 'display:grid;gap:10px' }, f('Image', image), f('Name', name), f('Ports (one per line)', ports, 'host:container, e.g. 8080:80 or 127.0.0.1:5432:5432'), f('Environment (one per line)', env), f('Volumes (one per line)', vols, 'host-path-or-volume:/container/path[:ro]'), f('Restart policy', restart), go));
+    }, { w: 460, h: 560 });
+
+    const table = (heads, rows) => h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, ...rows));
     const draw = async () => {
-      tabs.replaceChildren(...['containers', 'images'].map(t => h('button', { class: t === tab ? 'primary' : '', onclick: () => { tab = t; draw(); } }, t)), btn('⟳', () => draw()));
+      tabs.replaceChildren(...['containers', 'images', 'volumes', 'networks'].map(t => h('button', { class: t === tab ? 'primary' : '', onclick: () => { tab = t; draw(); } }, t)),
+        h('span', { style: 'flex:1' }), btn('🚀 Run', () => runWizard()), btn('⬇ Pull', pull), btn('⟳', () => draw()));
       try {
         if (tab === 'containers') {
           const cs = await api('/api/docker/containers');
-          body.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Image', 'Status', 'Ports', ''].map(x => h('th', {}, x)))), h('tbody', {}, ...cs.map(c => {
-            const up = /^Up/.test(c.Status), id = c.ID;
-            return h('tr', {}, h('td', {}, h('span', { class: 'dot ' + (up ? 'ok' : 'bad') }), c.Names), h('td', { class: 'dim' }, c.Image), h('td', {}, c.Status), h('td', { class: 'dim' }, c.Ports),
-              h('td', {}, ...(up ? [btn('■', () => act(id, 'stop')), btn('↻', () => act(id, 'restart'))] : [btn('▶', () => act(id, 'start'))]), btn('📜', () => logs(id)), btn('🗑', () => confirm('Remove ' + c.Names + '?') && act(id, 'remove'), 'danger')));
-          }))));
-        } else {
+          body.replaceChildren(table(['Name', 'Image', 'Status', 'CPU', 'Mem', 'Ports', ''], cs.map(c => {
+            const up = /^Up/.test(c.Status), id = c.ID, st = stats[c.Names] || {};
+            return h('tr', {}, h('td', {}, h('span', { class: 'dot ' + (up ? (/unhealthy/.test(c.Status) ? 'warn' : 'ok') : 'bad') }), c.Names), h('td', { class: 'dim' }, c.Image), h('td', {}, c.Status),
+              h('td', { class: 'dim' }, st.CPUPerc || ''), h('td', { class: 'dim' }, (st.MemUsage || '').split('/')[0]), h('td', { class: 'dim' }, c.Ports),
+              h('td', {}, ...(up ? [btn('■', () => act(id, 'stop'), '', 'Stop'), btn('↻', () => act(id, 'restart'), '', 'Restart')] : [btn('▶', () => act(id, 'start'), '', 'Start')]),
+                btn('📜', () => logs(id), '', 'Logs'), btn('🔍', () => inspect(id), '', 'Inspect'), btn('🗑', () => confirm('Remove container ' + c.Names + '? (force)') && act(id, 'remove'), 'danger', 'Remove')));
+          })));
+        } else if (tab === 'images') {
           const is = await api('/api/docker/images');
-          body.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Repository', 'Tag', 'Size', 'Created'].map(x => h('th', {}, x)))), h('tbody', {}, ...is.map(i => h('tr', {}, h('td', {}, i.Repository), h('td', {}, i.Tag), h('td', {}, i.Size), h('td', { class: 'dim' }, i.CreatedSince))))));
+          body.replaceChildren(table(['Repository', 'Tag', 'Size', 'Created', ''], is.map(i => h('tr', {}, h('td', {}, i.Repository), h('td', {}, i.Tag), h('td', {}, i.Size), h('td', { class: 'dim' }, i.CreatedSince),
+            h('td', {}, btn('🚀', () => runWizard(i.Tag && i.Tag !== '<none>' ? i.Repository + ':' + i.Tag : i.ID), '', 'Run'),
+              btn('🗑', async () => { if (!confirm('Delete image ' + i.Repository + ':' + i.Tag + '?')) return; try { await api('/api/docker/rmi', { json: { id: i.ID } }); draw(); } catch (e) { toast(e.message, true); } }, 'danger', 'Delete'))))));
+        } else if (tab === 'volumes') {
+          const vs = await api('/api/docker/volumes');
+          body.replaceChildren(table(['Name', 'Driver'], vs.map(v => h('tr', {}, h('td', {}, v.Name), h('td', { class: 'dim' }, v.Driver)))));
+        } else {
+          const ns = await api('/api/docker/networks');
+          body.replaceChildren(table(['Name', 'Driver', 'Scope'], ns.map(n => h('tr', {}, h('td', {}, n.Name), h('td', { class: 'dim' }, n.Driver), h('td', { class: 'dim' }, n.Scope)))));
         }
       } catch (e) { body.replaceChildren(h('div', { class: 'pad bad' }, e.message)); }
     };
-    w.body.append(tabs, body); draw(); poll(w, () => tab === 'containers' && draw(), 5000);
-  }, { w: 860, h: 480 });
+    // Stats are slow to collect (docker samples ~2s), so fetch separately and fold into the next redraw.
+    const refreshStats = async () => { try { const s = await api('/api/docker/stats'); stats = Object.fromEntries(s.map(x => [x.Name, x])); } catch (e) {} };
+    w.body.append(tabs, body); draw(); refreshStats().then(draw);
+    poll(w, async () => { if (tab === 'containers') { await refreshStats(); await draw(); } }, 8000);
+  }, { w: 920, h: 500 });
 } };
 
 // ---------- PM2 ----------

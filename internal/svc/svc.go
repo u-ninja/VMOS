@@ -15,7 +15,13 @@ import (
 	"time"
 )
 
-var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+var (
+	idRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,255}$`)
+	portRe  = regexp.MustCompile(`^((\d{1,3}\.){3}\d{1,3}:)?\d{1,5}(:\d{1,5})?(/(tcp|udp))?$`)
+	envRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\n\r]*$`)
+	volRe   = regexp.MustCompile(`^[A-Za-z0-9_./~-][^:\n\r]*:/[^:\n\r]*(:(ro|rw))?$`)
+)
 
 func jsonOut(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -136,6 +142,117 @@ func Register(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
 			return
 		}
 		jsonOut(w, 200, map[string]bool{"ok": true})
+	})
+
+	h("GET /api/docker/volumes", func(w http.ResponseWriter, r *http.Request) {
+		o, err := run(15*time.Second, "docker", "volume", "ls", "--format", "{{json .}}")
+		if err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, lines(o))
+	})
+	h("GET /api/docker/networks", func(w http.ResponseWriter, r *http.Request) {
+		o, err := run(15*time.Second, "docker", "network", "ls", "--format", "{{json .}}")
+		if err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, lines(o))
+	})
+	h("GET /api/docker/inspect", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if !idRe.MatchString(id) {
+			jsonOut(w, 400, map[string]string{"error": "bad id"})
+			return
+		}
+		o, err := run(15*time.Second, "docker", "inspect", id)
+		if err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]string{"inspect": o})
+	})
+	h("POST /api/docker/pull", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Image string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&q) != nil || !imageRe.MatchString(q.Image) {
+			jsonOut(w, 400, map[string]string{"error": "bad image reference"})
+			return
+		}
+		o, err := run(10*time.Minute, "docker", "pull", q.Image)
+		if err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]string{"output": o})
+	})
+	h("POST /api/docker/rmi", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ ID string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&q) != nil || !imageRe.MatchString(q.ID) {
+			jsonOut(w, 400, map[string]string{"error": "bad image"})
+			return
+		}
+		if _, err := run(60*time.Second, "docker", "rmi", q.ID); err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]bool{"ok": true})
+	})
+	// Run wizard: every field is validated and passed as a separate argv
+	// element (no shell), so values cannot inject extra docker flags.
+	h("POST /api/docker/run", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Image, Name, Restart string
+			Ports, Env, Volumes  []string
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q) != nil || !imageRe.MatchString(q.Image) {
+			jsonOut(w, 400, map[string]string{"error": "bad image reference"})
+			return
+		}
+		args := []string{"run", "-d"}
+		if q.Name != "" {
+			if !idRe.MatchString(q.Name) {
+				jsonOut(w, 400, map[string]string{"error": "bad container name"})
+				return
+			}
+			args = append(args, "--name", q.Name)
+		}
+		switch q.Restart {
+		case "", "no":
+		case "always", "unless-stopped", "on-failure":
+			args = append(args, "--restart", q.Restart)
+		default:
+			jsonOut(w, 400, map[string]string{"error": "bad restart policy"})
+			return
+		}
+		for _, p := range q.Ports {
+			if !portRe.MatchString(p) {
+				jsonOut(w, 400, map[string]string{"error": "bad port mapping: " + p})
+				return
+			}
+			args = append(args, "-p", p)
+		}
+		for _, e := range q.Env {
+			if !envRe.MatchString(e) {
+				jsonOut(w, 400, map[string]string{"error": "bad env var (use KEY=value)"})
+				return
+			}
+			args = append(args, "-e", e)
+		}
+		for _, v := range q.Volumes {
+			if !volRe.MatchString(v) {
+				jsonOut(w, 400, map[string]string{"error": "bad volume: " + v})
+				return
+			}
+			args = append(args, "-v", v)
+		}
+		args = append(args, "--", q.Image)
+		o, err := run(10*time.Minute, "docker", args...)
+		if err != nil {
+			jsonOut(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]string{"id": strings.TrimSpace(o)})
 	})
 
 	// ---- PM2 ----
