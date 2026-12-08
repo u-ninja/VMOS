@@ -24,7 +24,7 @@ async function boot() {
   const icons = document.getElementById('icons'), menu = document.getElementById('startMenu');
   for (const k of list) {
     const a = Apps[k];
-    icons.append(h('button', { class: 'icon', ondblclick: () => a.open(), onclick: e => innerWidth < 700 && a.open() }, h('span', { class: 'g' }, a.icon), h('span', { class: 'n' }, a.name)));
+    icons.append(h('button', { class: 'icon', onclick: () => a.open() }, h('span', { class: 'g' }, a.icon), h('span', { class: 'n' }, a.name)));
     menu.append(h('button', { onclick: () => { menu.hidden = true; a.open(); } }, h('span', {}, a.icon), a.name));
   }
   document.getElementById('startBtn').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };

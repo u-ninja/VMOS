@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -111,8 +112,15 @@ func secure(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'")
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" || len(r.URL.Path) > 4 && r.URL.Path[:5] == "/api/" {
+		switch {
+		case r.URL.Path == "/" || r.URL.Path == "/index.html" || strings.HasPrefix(r.URL.Path, "/api/"):
 			h.Set("Cache-Control", "no-store")
+		case strings.HasPrefix(r.URL.Path, "/vendor/"):
+			h.Set("Cache-Control", "public, max-age=86400") // third-party libs, rarely change
+		default:
+			// App JS/CSS: always revalidate so deploys show up immediately, even
+			// behind CDNs (Cloudflare would otherwise cache them for hours).
+			h.Set("Cache-Control", "no-cache")
 		}
 		next.ServeHTTP(w, r)
 	})

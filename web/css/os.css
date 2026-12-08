@@ -16,8 +16,9 @@ input,select,textarea{background:var(--bg);border:1px solid var(--line);border-r
 #desktop{position:fixed;inset:0;background:radial-gradient(circle at 70% 10%,color-mix(in srgb,var(--accent) 25%,transparent),transparent 50%),var(--bg)}
 #icons{position:absolute;top:12px;left:12px;bottom:calc(var(--tb) + 12px);display:flex;flex-direction:column;flex-wrap:wrap;gap:6px;align-content:flex-start}
 .icon{width:84px;padding:8px 4px;border-radius:8px;text-align:center;cursor:pointer;user-select:none;background:none;border:0}
-.icon:hover{background:#ffffff14}.icon .g{font-size:30px}.icon .n{font-size:12px;display:block}
-#windows{position:absolute;inset:0 0 var(--tb) 0}
+.icon:hover,.icon:focus-visible{background:#ffffff14;outline:0}.icon .g{font-size:30px}.icon .n{font-size:12px;display:block}
+#windows{position:absolute;inset:0 0 var(--tb) 0;pointer-events:none}
+#windows>.win{pointer-events:auto}
 .win{position:absolute;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 40px #0006;min-width:280px;min-height:160px;overflow:hidden}
 .win.focus{border-color:var(--accent)}
 .win.max{inset:0!important;width:auto!important;height:auto!important;border-radius:0}
