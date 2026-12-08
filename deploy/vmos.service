@@ -1,0 +1,17 @@
+[Unit]
+Description=VMOS - browser desktop for this VM
+After=network-online.target
+
+[Service]
+User=vmos
+Group=vmos
+ExecStart=/usr/local/bin/vmos -addr 127.0.0.1:8080 -data /var/lib/vmos
+StateDirectory=vmos
+StateDirectoryMode=0700
+Restart=on-failure
+NoNewPrivileges=false
+ProtectSystem=off
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
